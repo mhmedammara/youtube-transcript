@@ -179,7 +179,7 @@ def request_line(path):
     meta = load_json(path, {})
     return {"custom_id": path.stem, "method": "POST", "url": "/v1/responses", "body": {
         "model": MODEL,
-        "reasoning": {"effort": "none"},
+        "reasoning": {"effort": "low"},
         "max_output_tokens": 4000,
         "instructions": SYSTEM,
         "input": f"Title: {meta['title']}\nChannel: {meta['channel']}\n\n"
@@ -255,7 +255,7 @@ def summarize(args):
 def ask(client, instructions, prompt, properties):
     response = client.responses.create(
         model=MODEL, instructions=instructions, input=prompt,
-        reasoning={"effort": "none"}, max_output_tokens=16000,
+        reasoning={"effort": "low"}, max_output_tokens=16000,
         text=json_format("result", properties))
     if response.status != "completed":
         sys.exit(f"OpenAI response was {response.status}; run the command again.")
