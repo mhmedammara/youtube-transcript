@@ -29,6 +29,14 @@ This looks up all your titles (about an hour for 5000), sends them to the model
 in one call and saves the topic list to `data/topics.json`. Edit that file now if you want different topics: each
 video gets its topic while it is summarized.
 
+### Optional: drop videos by title first
+
+    python summarize.py sort
+
+This writes `data/titles.csv`, sorted by topic. Put an `x` in the `drop` column for
+videos you don't want and save it as CSV under the same name. `fetch` and
+`summarize` then skip them.
+
 ## 4. Try 10 videos
 
     python summarize.py fetch watch_later.csv --limit 10

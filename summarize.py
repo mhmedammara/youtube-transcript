@@ -5,6 +5,7 @@ Steps (each one is resumable, so re-run it after any interruption):
   fetch      download transcripts to data/transcripts/
   check      test whether YouTube is blocking your transcript requests
   topics     choose the topic list from all your video titles (one call)
+  sort       give each title a topic, so you can drop videos before fetching them
   estimate   show the approximate OpenAI API cost of summarizing
   summarize  summarize through the OpenAI Batch API (half price)
   group      write the summaries by topic, with a spreadsheet for pruning
@@ -29,6 +30,7 @@ FAILED = DATA / "no_transcript.json"
 BATCH = DATA / "pending_batch.txt"
 TOPICS = DATA / "topics.json"
 TITLES = DATA / "titles.json"
+TITLE_SHEET = DATA / "titles.csv"
 
 MODEL = "gpt-6-luna"
 PRICE_IN, PRICE_OUT = 0.05, 0.25  # USD per million tokens at batch rates
@@ -55,6 +57,28 @@ def output_text(response):
 
 def log(message):
     print(time.strftime("%H:%M:%S"), message, flush=True)
+
+
+def read_sheet(path):
+    """Read a CSV that a spreadsheet program may have re-saved with ; or another encoding."""
+    if not path.exists():
+        return []
+    try:
+        text = path.read_text(encoding="utf-8-sig")
+    except UnicodeDecodeError:
+        text = path.read_text(encoding="cp1252", errors="replace")
+    header = text.split("\n", 1)[0]
+    delimiter = max(",;\t", key=header.count)
+    return list(csv.DictReader(text.splitlines(keepends=True), delimiter=delimiter))
+
+
+def dropped_ids():
+    return {row["link"].rsplit("/", 1)[-1] for row in read_sheet(TITLE_SHEET)
+            if (row.get("drop") or "").strip()}
+
+
+def cell(text):  # titles are untrusted; stop spreadsheets reading them as formulas
+    return "'" + text if text.startswith(("=", "+", "-", "@")) else text
 
 
 def read_ids(path):
@@ -140,8 +164,11 @@ def fetch(args):
         client = OpenAI()
     failed = load_json(FAILED, {})
     titles = load_json(TITLES, {})
+    dropped = dropped_ids()
+    if dropped:
+        log(f"skipping {len(dropped)} videos marked in {TITLE_SHEET}")
     todo = [v for v in read_ids(args.playlist)
-            if v not in failed and not (TRANSCRIPTS / f"{v}.json").exists()]
+            if v not in dropped and v not in failed and not (TRANSCRIPTS / f"{v}.json").exists()]
     todo = todo[: args.limit]
     if not todo:
         log("Nothing to fetch: check that the file has video IDs, or all are already done.")
@@ -195,8 +222,9 @@ def check(args):
 
 
 def pending_videos():
+    dropped = dropped_ids()
     return [p for p in sorted(TRANSCRIPTS.glob("*.json"))
-            if not (SUMMARIES / f"{p.stem}.json").exists()]
+            if p.stem not in dropped and not (SUMMARIES / f"{p.stem}.json").exists()]
 
 
 def token_count(path):
@@ -335,6 +363,45 @@ def choose_topics(args):
     log(f"saved to {TOPICS}:\n  " + "\n  ".join(topics))
 
 
+def assign_topics(client, videos, topics, assigned_file):
+    """Ask for one topic per {video_id: description}, 100 at a time, saving as we go."""
+    assigned = {v: t for v, t in load_json(assigned_file, {}).items() if t in topics}
+    todo = [v for v in videos if v not in assigned]
+    for start in range(0, len(todo), 100):
+        chunk = todo[start : start + 100]
+        item = {"type": "object", "additionalProperties": False, "required": ["number", "topic"],
+                "properties": {"number": {"type": "integer"}, "topic": {"type": "string", "enum": topics}}}
+        result = ask(client, "Give every numbered video the one topic that fits it best.",
+                     "\n".join(f"{i}. {videos[v]}" for i, v in enumerate(chunk)),
+                     {"videos": {"type": "array", "items": item}})
+        for entry in result["videos"]:
+            if 0 <= entry["number"] < len(chunk):
+                assigned[chunk[entry["number"]]] = entry["topic"]
+        save_json(assigned_file, assigned)
+        log(f"sorted {min(start + 100, len(todo))}/{len(todo)} titles")
+    return assigned
+
+
+def sort_titles(args):
+    from openai import OpenAI
+
+    topics = load_topics()
+    known = load_json(TITLES, {})
+    if not known:
+        sys.exit("No titles yet. Delete data/topics.json and run the topics step again.")
+    videos = {v: " | ".join(info) for v, info in known.items()}
+    assigned = assign_topics(OpenAI(), videos, topics, DATA / "title_topics.json")
+    marks = {row["link"]: row.get("drop") or "" for row in read_sheet(TITLE_SHEET)}
+    with open(TITLE_SHEET, "w", newline="", encoding="utf-8-sig") as f:
+        writer = csv.writer(f)
+        writer.writerow(["drop", "topic", "title", "channel", "link"])
+        for v in sorted(known, key=lambda v: (assigned.get(v, "Other"), known[v][0].lower())):
+            link = f"https://youtu.be/{v}"
+            writer.writerow([marks.get(link, ""), cell(assigned.get(v, "Other")),
+                             cell(known[v][0]), cell(known[v][1]), link])
+    log(f"done: put an x in the drop column of {TITLE_SHEET} for videos you don't want")
+
+
 def group(args):
     videos = {}
     for path in sorted(SUMMARIES.glob("*.json")):
@@ -358,13 +425,7 @@ def group(args):
             out.write(f"## {info['title']}\n\n{info['channel']} · https://youtu.be/{v}\n\n"
                       f"{info['overview']}\n\n{points}\nWorth watching if: {info['worth_watching_if']}\n\n")
     sheet = DATA / "prune.csv"
-    keep = {}
-    if sheet.exists():  # carry over marks already made
-        with open(sheet, newline="", encoding="utf-8-sig") as f:
-            keep = {row["link"]: row["keep"] for row in csv.DictReader(f)}
-
-    def cell(text):  # titles are untrusted; stop spreadsheets reading them as formulas
-        return "'" + text if text.startswith(("=", "+", "-", "@")) else text
+    keep = {row["link"]: row.get("keep") or "" for row in read_sheet(sheet)}
 
     with open(sheet, "w", newline="", encoding="utf-8-sig") as f:
         writer = csv.writer(f)
@@ -389,6 +450,7 @@ def main():
     p = sub.add_parser("topics")
     p.add_argument("playlist", help="Takeout CSV or a text file of video IDs/URLs")
     p.set_defaults(func=choose_topics)
+    sub.add_parser("sort").set_defaults(func=sort_titles)
     sub.add_parser("estimate").set_defaults(func=estimate)
     p = sub.add_parser("summarize")
     p.add_argument("--limit", type=int, help="only summarize this many (for a trial run)")
