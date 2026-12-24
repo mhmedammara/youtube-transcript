@@ -61,6 +61,7 @@ again (you pay again).
 YouTube publishes no safe request rate, so nothing here guarantees you won't be blocked.
 
 - Fetch in small daily runs, for example `--limit 300 --delay 15`.
+- `python summarize.py check` tells you whether you are blocked right now.
 - When blocked, stop for a day. Don't keep retrying.
 - Don't add your YouTube cookies or login.
 - To keep your own IP out of it, use a rotating *residential* proxy (paid). For

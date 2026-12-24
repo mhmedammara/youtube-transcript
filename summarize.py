@@ -3,6 +3,7 @@
 
 Steps (each one is resumable, so re-run it after any interruption):
   fetch      download transcripts to data/transcripts/
+  check      test whether YouTube is blocking your transcript requests
   topics     choose the topic list from a sample of your video titles
   estimate   show the approximate OpenAI API cost of summarizing
   summarize  summarize through the OpenAI Batch API (half price)
@@ -175,6 +176,20 @@ def fetch(args):
             if errors >= 10:
                 sys.exit("10 errors in a row. Check your connection, then run again.")
         time.sleep(random.uniform(args.delay, args.delay * 2))
+
+
+def check(args):
+    from youtube_transcript_api import RequestBlocked, YouTubeTranscriptApi
+
+    proxy = proxy_config()
+    log("asking YouTube for one test transcript " + ("through your proxy" if proxy else "from your own IP"))
+    try:
+        YouTubeTranscriptApi(proxy_config=proxy).fetch("jNQXAC9IVRw")
+    except RequestBlocked:  # includes IpBlocked
+        sys.exit("BLOCKED: YouTube is refusing transcript requests from this IP right now.")
+    except Exception as e:
+        sys.exit(f"UNCLEAR: the test failed for another reason ({type(e).__name__}: {e})")
+    log("NOT BLOCKED: the test transcript downloaded fine.")
 
 
 def pending_videos():
@@ -366,6 +381,7 @@ def main():
     p.add_argument("--delay", type=float, default=10.0, help="minimum seconds between videos")
     p.add_argument("--now", action="store_true", help="summarize each video as soon as it is fetched")
     p.set_defaults(func=fetch)
+    sub.add_parser("check").set_defaults(func=check)
     p = sub.add_parser("topics")
     p.add_argument("playlist", help="Takeout CSV or a text file of video IDs/URLs")
     p.set_defaults(func=choose_topics)
