@@ -16,21 +16,48 @@ own computer: YouTube usually blocks transcript requests from cloud servers.
     source .venv/bin/activate        # Windows: .venv\Scripts\activate
     pip install -r requirements.txt
 
-Summarizing needs a Claude Console account (billed separately from claude.ai).
-Sign in with `ant auth login` ([ant CLI](https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart))
-or set `ANTHROPIC_API_KEY`.
+Summarizing needs an OpenAI API key (billed separately from ChatGPT; the free tier
+does not support this model):
+
+    export OPENAI_API_KEY=...        # Windows PowerShell: $env:OPENAI_API_KEY="..."
 
 ## 3. Try 10 videos first
 
     python summarize.py fetch watch_later.csv --limit 10
     python summarize.py estimate
     python summarize.py summarize --limit 10
+    python summarize.py group
 
-Read `data/all_summaries.md`. If you like it, run the two commands without `--limit`.
+Read `data/by_topic.md`. If you like it, run again without `--limit`. Before grouping
+the full list, delete `data/topics.json` and `data/assigned.json` so the topics are
+chosen from all your videos.
 
-## Good to know
+## Results as you go
 
-- Fetching 5000 videos takes at least 6 hours at the default delay. YouTube may still
-  block you part way; wait a few hours and run the same command again.
-- Videos without captions are listed in `data/no_transcript.json` and skipped.
-- `--model claude-sonnet-5-6` or `--model claude-haiku-5-5` is cheaper than the default.
+    python summarize.py fetch watch_later.csv --now
+
+Each video is summarized right after its transcript arrives, into `data/summaries/`.
+Run `group` at any time, in a second terminal, to refresh `by_topic.md` and
+`prune.csv` with what is done so far. `summarize --now` does the same for
+transcripts already fetched. Both cost twice the batch price.
+
+At the default delay, fetching 5000 videos takes about a day of continuous running.
+
+## 4. Prune
+
+Open `data/prune.csv` in a spreadsheet, filter by topic and mark the `keep` column.
+Removing videos from Watch Later is done by hand on YouTube. To change the topics,
+edit `data/topics.json`, keeping "Other", and run `group` again.
+
+## Avoiding blocks
+
+YouTube publishes no safe request rate, so nothing here guarantees you won't be blocked.
+
+- Fetch in small daily runs, for example `--limit 300 --delay 15`.
+- When blocked, stop for a day. Don't keep retrying.
+- Don't add your YouTube cookies or login.
+- To keep your own IP out of it, use a rotating *residential* proxy (paid). For
+  Webshare, set `WEBSHARE_USERNAME` and `WEBSHARE_PASSWORD`; for another provider,
+  set `PROXY_URL`. Video titles are still looked up from your own IP.
+
+Videos without captions are listed in `data/no_transcript.json` and skipped.
