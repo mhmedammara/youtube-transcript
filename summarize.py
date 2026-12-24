@@ -4,7 +4,7 @@
 Steps (each one is resumable, so re-run it after any interruption):
   fetch      download transcripts to data/transcripts/
   check      test whether YouTube is blocking your transcript requests
-  topics     choose the topic list from a sample of your video titles
+  topics     choose the topic list from all your video titles (one call)
   estimate   show the approximate OpenAI API cost of summarizing
   summarize  summarize through the OpenAI Batch API (half price)
   group      write the summaries by topic, with a spreadsheet for pruning
@@ -28,6 +28,7 @@ SUMMARIES = DATA / "summaries"
 FAILED = DATA / "no_transcript.json"
 BATCH = DATA / "pending_batch.txt"
 TOPICS = DATA / "topics.json"
+TITLES = DATA / "titles.json"
 
 MODEL = "gpt-6-luna"
 PRICE_IN, PRICE_OUT = 0.05, 0.25  # USD per million tokens at batch rates
@@ -138,6 +139,7 @@ def fetch(args):
         load_topics()  # fail before fetching, not after
         client = OpenAI()
     failed = load_json(FAILED, {})
+    titles = load_json(TITLES, {})
     todo = [v for v in read_ids(args.playlist)
             if v not in failed and not (TRANSCRIPTS / f"{v}.json").exists()]
     todo = todo[: args.limit]
@@ -156,7 +158,7 @@ def fetch(args):
             # English first, then human-written captions before auto-generated ones.
             best = min(available, key=lambda t: (not t.language_code.startswith("en"), t.is_generated))
             text = " ".join(s.text for s in best.fetch())
-            title, channel = video_info(video_id)
+            title, channel = titles.get(video_id) or video_info(video_id)
             save_json(TRANSCRIPTS / f"{video_id}.json",
                       {"title": title, "channel": channel, "text": text})
             errors = 0
@@ -311,16 +313,18 @@ def choose_topics(args):
         sys.exit(f"{TOPICS} already exists. Edit it, or delete it to choose again.")
     client = OpenAI()
     ids = read_ids(args.playlist)
-    titles = []
-    sample = random.sample(ids, min(len(ids), 300))
-    log(f"found {len(ids)} videos; looking up {len(sample)} titles (takes a few minutes)")
-    for n, video_id in enumerate(sample, 1):
-        if n % 10 == 0 or n == 1:
-            log(f"looking up title {n}/{len(sample)}")
+    known = load_json(TITLES, {})  # saved as we go, so an interrupted run resumes
+    todo = [v for v in ids if v not in known]
+    log(f"found {len(ids)} videos; looking up {len(todo)} titles")
+    for n, video_id in enumerate(todo, 1):
         title, channel = video_info(video_id)
-        if title != video_id:  # skip private and deleted videos
-            titles.append(f"{title} | {channel}")
+        if title != video_id:  # skip private, deleted and failed lookups
+            known[video_id] = [title, channel]
+        if n % 25 == 0 or n == len(todo):
+            save_json(TITLES, known)
+            log(f"looked up {n}/{len(todo)} titles")
         time.sleep(0.5)
+    titles = [" | ".join(known[v]) for v in ids if v in known]
     if not titles:
         sys.exit("Could not look up any video titles. Check the file and your connection.")
     log(f"asking {MODEL} to choose topics from {len(titles)} titles")

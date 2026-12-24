@@ -25,8 +25,8 @@ does not support this model):
 
     python summarize.py topics watch_later.csv
 
-This picks a topic list from a random sample of your titles and saves it to
-`data/topics.json`. Edit that file now if you want different topics: each
+This looks up all your titles (about an hour for 5000), sends them to the model
+in one call and saves the topic list to `data/topics.json`. Edit that file now if you want different topics: each
 video gets its topic while it is summarized.
 
 ## 4. Try 10 videos
