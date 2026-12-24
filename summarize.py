@@ -51,6 +51,10 @@ def output_text(response):
                    for c in item["content"] if c["type"] == "output_text")
 
 
+def log(message):
+    print(time.strftime("%H:%M:%S"), message, flush=True)
+
+
 def read_ids(path):
     """Accept a Google Takeout playlist CSV, or one video ID or URL per line."""
     ids = []
@@ -107,13 +111,15 @@ def load_topics():
 def summarize_now(client, path):
     """Summarize one video straight away (full price, no batch wait)."""
     try:
+        log(f"{path.stem}: sending to {MODEL}")
         response = client.responses.create(**request_line(path)["body"])
         if response.status != "completed":
             raise ValueError(f"response was {response.status}")
         save_json(SUMMARIES / f"{path.stem}.json", json.loads(response.output_text))
+        log(f"{path.stem}: summarized")
         return True
     except Exception as e:  # one bad video must not stop the run; a later run retries it
-        print(f"{path.stem}: not summarized ({type(e).__name__}: {e})")
+        log(f"{path.stem}: not summarized ({type(e).__name__}: {e})")
         return False
 
 
@@ -134,10 +140,13 @@ def fetch(args):
     todo = [v for v in read_ids(args.playlist)
             if v not in failed and not (TRANSCRIPTS / f"{v}.json").exists()]
     todo = todo[: args.limit]
-    print(f"{len(todo)} transcripts to fetch")
+    if not todo:
+        log("Nothing to fetch: check that the file has video IDs, or all are already done.")
+    log(f"{len(todo)} transcripts to fetch")
     errors = 0
     for n, video_id in enumerate(todo, 1):
         try:
+            log(f"[{n}/{len(todo)}] {video_id}: asking YouTube for captions")
             available = list(api.list(video_id))
             if not available:
                 failed[video_id] = "NoTranscriptFound"
@@ -150,7 +159,7 @@ def fetch(args):
             save_json(TRANSCRIPTS / f"{video_id}.json",
                       {"title": title, "channel": channel, "text": text})
             errors = 0
-            print(f"[{n}/{len(todo)}] {title}")
+            log(f"[{n}/{len(todo)}] {title}")
             if client:
                 summarize_now(client, TRANSCRIPTS / f"{video_id}.json")
         except RequestBlocked:  # includes IpBlocked
@@ -159,10 +168,10 @@ def fetch(args):
             failed[video_id] = type(e).__name__
             save_json(FAILED, failed)
             errors = 0
-            print(f"[{n}/{len(todo)}] {video_id}: {type(e).__name__}")
+            log(f"[{n}/{len(todo)}] {video_id}: {type(e).__name__}")
         except Exception as e:  # network trouble: leave it for the next run
             errors += 1
-            print(f"[{n}/{len(todo)}] {video_id}: will retry later ({type(e).__name__})")
+            log(f"[{n}/{len(todo)}] {video_id}: will retry later ({type(e).__name__})")
             if errors >= 10:
                 sys.exit("10 errors in a row. Check your connection, then run again.")
         time.sleep(random.uniform(args.delay, args.delay * 2))
@@ -181,8 +190,8 @@ def estimate(args):
     paths = pending_videos()
     tokens_in = sum(map(token_count, paths))
     tokens_out = 800 * len(paths)
-    print(f"{len(paths)} videos, about {tokens_in:,} input tokens (rough: 4 characters per token)")
-    print(f"  {MODEL}: about ${(tokens_in * PRICE_IN + tokens_out * PRICE_OUT) / 1e6:,.2f}")
+    log(f"{len(paths)} videos, about {tokens_in:,} input tokens (rough: 4 characters per token)")
+    log(f"  {MODEL}: about ${(tokens_in * PRICE_IN + tokens_out * PRICE_OUT) / 1e6:,.2f}")
 
 
 def request_line(path):
@@ -216,7 +225,9 @@ def chunks(paths):
 
 def collect(client, batch_id):
     while (batch := client.batches.retrieve(batch_id)).status not in ("completed", "failed", "expired", "cancelled"):
-        print(f"waiting for {batch_id}: {batch.status}")
+        counts = getattr(batch, "request_counts", None)
+        progress = f", {counts.completed}/{counts.total} done" if counts else ""
+        log(f"waiting for {batch_id}: {batch.status}{progress} (checking every minute)")
         time.sleep(60)
     saved = 0
     if batch.output_file_id:
@@ -231,7 +242,7 @@ def collect(client, batch_id):
                 except ValueError:
                     pass
     BATCH.unlink()
-    print(f"{batch_id}: {batch.status}, {saved} summaries saved")
+    log(f"{batch_id}: {batch.status}, {saved} summaries saved")
     if batch.status == "failed":
         sys.exit(f"Batch rejected: {batch.errors}")
 
@@ -245,23 +256,27 @@ def summarize(args):
         paths = pending_videos()[: args.limit]
         with ThreadPoolExecutor(max_workers=5) as pool:
             done = sum(pool.map(lambda p: summarize_now(client, p), paths))
-        print(f"done: {done} of {len(paths)} summarized")
+        log(f"done: {done} of {len(paths)} summarized")
         return
     if BATCH.exists():  # finish an earlier run before paying for anything new
         collect(client, BATCH.read_text().strip())
     paths = pending_videos()[: args.limit]
+    log(f"{len(paths)} videos to summarize")
+    if not paths:
+        log("Run the fetch step first, unless everything is already summarized.")
     for chunk in chunks(paths):
         DATA.mkdir(exist_ok=True)
         upload = DATA / "batch_input.jsonl"
         upload.write_text("".join(json.dumps(request_line(p)) + "\n" for p in chunk), encoding="utf-8")
+        log(f"uploading {len(chunk)} videos to OpenAI")
         with open(upload, "rb") as f:
             file = client.files.create(file=f, purpose="batch")
         batch = client.batches.create(input_file_id=file.id, endpoint="/v1/responses", completion_window="24h")
         BATCH.write_text(batch.id)
-        print(f"submitted {len(chunk)} videos as {batch.id}")
+        log(f"submitted {len(chunk)} videos as {batch.id}")
         collect(client, batch.id)
     missing = sum(not (SUMMARIES / f"{p.stem}.json").exists() for p in paths)
-    print(f"done: {len(paths) - missing} summarized, {missing} failed (run again to retry them)")
+    log(f"done: {len(paths) - missing} summarized, {missing} failed (run again to retry them)")
 
 
 def ask(client, instructions, prompt, properties):
@@ -282,18 +297,23 @@ def choose_topics(args):
     client = OpenAI()
     ids = read_ids(args.playlist)
     titles = []
-    for video_id in random.sample(ids, min(len(ids), 300)):
+    sample = random.sample(ids, min(len(ids), 300))
+    log(f"found {len(ids)} videos; looking up {len(sample)} titles (takes a few minutes)")
+    for n, video_id in enumerate(sample, 1):
+        if n % 10 == 0 or n == 1:
+            log(f"looking up title {n}/{len(sample)}")
         title, channel = video_info(video_id)
         if title != video_id:  # skip private and deleted videos
             titles.append(f"{title} | {channel}")
         time.sleep(0.5)
     if not titles:
         sys.exit("Could not look up any video titles. Check the file and your connection.")
+    log(f"asking {MODEL} to choose topics from {len(titles)} titles")
     topics = ask(client, "Propose 10-25 distinct, short topic names that cover these videos.",
                  "\n".join(titles), {"topics": {"type": "array", "items": STRING}})["topics"]
     topics = list(dict.fromkeys(topics + ["Other"]))
     save_json(TOPICS, topics)
-    print(f"saved to {TOPICS}:\n  " + "\n  ".join(topics))
+    log(f"saved to {TOPICS}:\n  " + "\n  ".join(topics))
 
 
 def group(args):
@@ -334,7 +354,7 @@ def group(args):
             info, link = videos[v], f"https://youtu.be/{v}"
             writer.writerow([keep.get(link, ""), cell(assigned.get(v, "Other")), cell(info["title"]),
                              cell(info["channel"]), cell(info["overview"]), link])
-    print(f"done: {DATA / 'by_topic.md'} and {sheet}")
+    log(f"done: {DATA / 'by_topic.md'} and {sheet}")
 
 
 def main():
