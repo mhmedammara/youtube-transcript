@@ -3,9 +3,10 @@
 
 Steps (each one is resumable, so re-run it after any interruption):
   fetch      download transcripts to data/transcripts/
+  topics     choose the topic list from a sample of your video titles
   estimate   show the approximate OpenAI API cost of summarizing
   summarize  summarize through the OpenAI Batch API (half price)
-  group      sort the summaries into topics, with a spreadsheet for pruning
+  group      write the summaries by topic, with a spreadsheet for pruning
 """
 import argparse
 import csv
@@ -25,6 +26,7 @@ TRANSCRIPTS = DATA / "transcripts"
 SUMMARIES = DATA / "summaries"
 FAILED = DATA / "no_transcript.json"
 BATCH = DATA / "pending_batch.txt"
+TOPICS = DATA / "topics.json"
 
 MODEL = "gpt-6-luna"
 PRICE_IN, PRICE_OUT = 0.05, 0.25  # USD per million tokens at batch rates
@@ -95,6 +97,13 @@ def proxy_config():
     return GenericProxyConfig(http_url=url, https_url=url) if url else None
 
 
+def load_topics():
+    topics = load_json(TOPICS, None)
+    if not topics:
+        sys.exit("No topic list yet. Run: python summarize.py topics watch_later.csv")
+    return list(dict.fromkeys(topics + ["Other"]))
+
+
 def summarize_now(client, path):
     """Summarize one video straight away (full price, no batch wait)."""
     try:
@@ -119,6 +128,7 @@ def fetch(args):
     client = None
     if args.now:
         from openai import OpenAI
+        load_topics()  # fail before fetching, not after
         client = OpenAI()
     failed = load_json(FAILED, {})
     todo = [v for v in read_ids(args.playlist)
@@ -185,6 +195,7 @@ def request_line(path):
         "input": f"Title: {meta['title']}\nChannel: {meta['channel']}\n\n"
                  f"<transcript>\n{meta['text']}\n</transcript>",
         "text": json_format("summary", {
+            "topic": {"type": "string", "enum": load_topics()},
             "overview": STRING, "key_points": {"type": "array", "items": STRING},
             "worth_watching_if": STRING}),
     }}
@@ -228,6 +239,7 @@ def collect(client, batch_id):
 def summarize(args):
     from openai import OpenAI
 
+    load_topics()
     client = OpenAI()
     if args.now:
         paths = pending_videos()[: args.limit]
@@ -262,10 +274,29 @@ def ask(client, instructions, prompt, properties):
     return json.loads(response.output_text)
 
 
-def group(args):
+def choose_topics(args):
     from openai import OpenAI
 
+    if TOPICS.exists():
+        sys.exit(f"{TOPICS} already exists. Edit it, or delete it to choose again.")
     client = OpenAI()
+    ids = read_ids(args.playlist)
+    titles = []
+    for video_id in random.sample(ids, min(len(ids), 300)):
+        title, channel = video_info(video_id)
+        if title != video_id:  # skip private and deleted videos
+            titles.append(f"{title} | {channel}")
+        time.sleep(0.5)
+    if not titles:
+        sys.exit("Could not look up any video titles. Check the file and your connection.")
+    topics = ask(client, "Propose 10-25 distinct, short topic names that cover these videos.",
+                 "\n".join(titles), {"topics": {"type": "array", "items": STRING}})["topics"]
+    topics = list(dict.fromkeys(topics + ["Other"]))
+    save_json(TOPICS, topics)
+    print(f"saved to {TOPICS}:\n  " + "\n  ".join(topics))
+
+
+def group(args):
     videos = {}
     for path in sorted(SUMMARIES.glob("*.json")):
         meta = load_json(TRANSCRIPTS / path.name, {})
@@ -273,33 +304,7 @@ def group(args):
                              "channel": meta.get("channel", "")}
     if not videos:
         sys.exit("No summaries yet. Run the summarize step first.")
-
-    def describe(v):
-        return f"{videos[v]['title']} | {videos[v]['overview'][:200]}"
-
-    topics_file, assigned_file = DATA / "topics.json", DATA / "assigned.json"
-    topics = load_json(topics_file, None)
-    if topics is None:
-        sample = random.sample(list(videos), min(len(videos), 500))
-        topics = ask(client, "Propose 10-25 distinct, short topic names that cover these videos.",
-                     "\n".join(map(describe, sample)),
-                     {"topics": {"type": "array", "items": STRING}})["topics"]
-        topics = list(dict.fromkeys(topics + ["Other"]))
-        save_json(topics_file, topics)
-    assigned = {v: t for v, t in load_json(assigned_file, {}).items() if t in topics}
-    todo = [v for v in videos if v not in assigned]
-    for start in range(0, len(todo), 100):
-        chunk = todo[start : start + 100]
-        item = {"type": "object", "additionalProperties": False, "required": ["number", "topic"],
-                "properties": {"number": {"type": "integer"}, "topic": {"type": "string", "enum": topics}}}
-        result = ask(client, "Give every numbered video the one topic that fits it best.",
-                     "\n".join(f"{i}. {describe(v)}" for i, v in enumerate(chunk)),
-                     {"videos": {"type": "array", "items": item}})
-        for entry in result["videos"]:
-            if 0 <= entry["number"] < len(chunk):
-                assigned[chunk[entry["number"]]] = entry["topic"]
-        save_json(assigned_file, assigned)
-        print(f"grouped {min(start + 100, len(todo))}/{len(todo)}")
+    assigned = {v: info.get("topic", "Other") for v, info in videos.items()}
 
     ordered = sorted(videos, key=lambda v: (assigned.get(v, "Other"), videos[v]["title"].lower()))
     with open(DATA / "by_topic.md", "w", encoding="utf-8") as out:
@@ -341,6 +346,9 @@ def main():
     p.add_argument("--delay", type=float, default=10.0, help="minimum seconds between videos")
     p.add_argument("--now", action="store_true", help="summarize each video as soon as it is fetched")
     p.set_defaults(func=fetch)
+    p = sub.add_parser("topics")
+    p.add_argument("playlist", help="Takeout CSV or a text file of video IDs/URLs")
+    p.set_defaults(func=choose_topics)
     sub.add_parser("estimate").set_defaults(func=estimate)
     p = sub.add_parser("summarize")
     p.add_argument("--limit", type=int, help="only summarize this many (for a trial run)")

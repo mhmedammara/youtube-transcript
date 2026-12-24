@@ -21,16 +21,22 @@ does not support this model):
 
     export OPENAI_API_KEY=...        # Windows PowerShell: $env:OPENAI_API_KEY="..."
 
-## 3. Try 10 videos first
+## 3. Choose topics
+
+    python summarize.py topics watch_later.csv
+
+This picks a topic list from a random sample of your titles and saves it to
+`data/topics.json`. Edit that file now if you want different topics: each
+video gets its topic while it is summarized.
+
+## 4. Try 10 videos
 
     python summarize.py fetch watch_later.csv --limit 10
     python summarize.py estimate
     python summarize.py summarize --limit 10
     python summarize.py group
 
-Read `data/by_topic.md`. If you like it, run again without `--limit`. Before grouping
-the full list, delete `data/topics.json` and `data/assigned.json` so the topics are
-chosen from all your videos.
+Read `data/by_topic.md`. If you like it, run again without `--limit`.
 
 ## Results as you go
 
@@ -43,11 +49,12 @@ transcripts already fetched. Both cost twice the batch price.
 
 At the default delay, fetching 5000 videos takes about a day of continuous running.
 
-## 4. Prune
+## 5. Prune
 
 Open `data/prune.csv` in a spreadsheet, filter by topic and mark the `keep` column.
-Removing videos from Watch Later is done by hand on YouTube. To change the topics,
-edit `data/topics.json`, keeping "Other", and run `group` again.
+Removing videos from Watch Later is done by hand on YouTube. To change topics after
+summarizing, edit `data/topics.json`, delete `data/summaries/` and summarize
+again (you pay again).
 
 ## Avoiding blocks
 
